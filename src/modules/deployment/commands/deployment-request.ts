@@ -11,5 +11,6 @@ export function toDeploymentRequest(context: CliContext, command: Command): Depl
     env: context.env,
     configPath: options.config,
     environment: options.environment,
+    output: context.output,
   }
 }

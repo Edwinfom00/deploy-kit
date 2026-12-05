@@ -44,6 +44,20 @@ describe("diffDnsZone", () => {
     ])
   })
 
+  it("groups conflicting values of one type into a single deletion", () => {
+    const changes = diffDnsZone(
+      "acme.dev",
+      [record({ type: "CNAME", name: "www", value: "app.acme.dev" })],
+      [record({ name: "www" }), record({ name: "www", value: "198.51.100.8" })],
+    )
+    expect(changes.map((change) => change.id)).toEqual([
+      "dns:delete:acme.dev/A/www",
+      "dns:create:acme.dev/CNAME/www",
+    ])
+    expect(changes[0]?.payload.records).toHaveLength(2)
+    expect(changes[0]?.summary).toContain("203.0.113.10, 198.51.100.8")
+  })
+
   it("leaves unrelated records alone", () => {
     expect(
       diffDnsZone("acme.dev", [record({})], [record({ name: "mail", type: "TXT" })]),

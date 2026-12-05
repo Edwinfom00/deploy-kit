@@ -2,7 +2,7 @@ import { dirname } from "node:path"
 import { fail, succeed, type Result } from "@/lib/result"
 import { loadConfig, selectEnvironment } from "@/modules/config"
 import { createCredentials } from "@/modules/credentials"
-import type { ProviderContext, ProviderSet } from "@/modules/providers"
+import type { ProviderContext, ProviderOutput, ProviderSet } from "@/modules/providers"
 import type { Plan, RunState, RunStore } from "@/modules/deployment/@types"
 import { DEPLOYMENT_ERROR_MESSAGES } from "@/modules/deployment/constants"
 import { buildDesiredState } from "@/modules/deployment/server/desired-state"
@@ -14,6 +14,7 @@ export type DeploymentRequest = {
   env: NodeJS.ProcessEnv
   configPath: string
   environment: string | undefined
+  output?: ProviderOutput
 }
 
 export type PreparedDeployment = {
@@ -49,7 +50,7 @@ async function resolveTarget(
   const { resolver } = createCredentials(request.env)
   return succeed({
     environment: selected.data.name,
-    context: { environment: selected.data.name, credentials: resolver },
+    context: { environment: selected.data.name, credentials: resolver, output: request.output },
     store,
     previous: previous.data,
     desired: buildDesiredState(loaded.data.config, selected.data),

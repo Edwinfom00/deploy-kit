@@ -11,7 +11,7 @@ One declarative file, `deploy-kit.yaml`, describes an application and its enviro
 | `dokploy` | Dokploy | Project, application, env, secrets, domains, deployments |
 | `dns` | Hostinger DNS | A, AAAA and CNAME records for each environment's domains |
 
-M0 delivers the skeleton: configuration, credentials, provider contracts, the plan/apply engine with dry run, approval and resume, and every CLI command. The provider integrations themselves come in later milestones.
+M0 delivered the skeleton: configuration, credentials, provider contracts, the plan/apply engine with dry run, approval and resume, and every CLI command. M1 adds the first real integration, the Hostinger DNS provider. `ghcr`, `github` and `dokploy` are still stubs that fail with "not implemented", so a full `plan` or `deploy` from the CLI stops at `ghcr` until M2.
 
 ## Flow
 
@@ -54,7 +54,8 @@ src/
 └── modules/
     ├── config/            Schema, loading, environment selection, init and validate
     ├── credentials/       Secret, store, resolver, the credentials command
-    ├── providers/         Provider contracts, change schema, DNS diff, M0 stubs
+    ├── providers/         Provider contracts, change schema, DNS diff, the Hostinger
+    │                      DNS provider, HTTP transport, DNS lookup, remaining stubs
     └── deployment/        Desired state, planner, executor, run store, approval
                            gate, and the plan, deploy, resume and status commands
 ```
@@ -136,6 +137,13 @@ type Provider<TDesired> = {
 
 type ProviderSet = { [K in ProviderId]: Provider<DesiredState[K]> }
 
+type ProviderContext = {
+  environment: string
+  credentials: CredentialResolver
+  output?: { info(message: string): void; warn(message: string): void }
+  signal?: AbortSignal
+}
+
 type Change = {
   id: string
   provider: ProviderId
@@ -150,11 +158,93 @@ type Change = {
 - `plan` is read-only. It compares desired state with the remote state and returns only what differs, which is what makes repeated deploys idempotent.
 - `apply` performs one change and must tolerate being retried after a crash. For example, a create whose resource already exists counts as success.
 - Payloads are plain JSON, so a plan can be saved and replayed later by `resume`.
-- `diffDnsZone` is the provider-agnostic DNS reconciler that the Hostinger adapter will use:
+- `context.output` lets a provider report progress, such as DNS propagation, while it applies. The deploy and resume commands wire it to the CLI output.
+- `diffDnsZone` is the provider-agnostic DNS reconciler that the Hostinger provider uses:
   - It creates missing records.
-  - It updates a record whose value or TTL changed. Updates are destructive.
-  - It deletes records that conflict with a CNAME at the same name. Deletes are destructive.
+  - It updates a record set whose values or TTL changed. Updates are destructive.
+  - It deletes records that conflict with a CNAME at the same name, with one change per conflicting type: `{ zone, records }`. Deletes are destructive.
   - It never touches records at names deploy-kit does not manage.
+
+## Hostinger DNS provider
+
+`createHostingerDnsProvider` in `src/modules/providers/server/hostinger-dns-provider.ts` implements `Provider<DnsDesiredState>`. It talks to the Hostinger API at `https://developers.hostinger.com` and resolves its token with `context.credentials.resolve("hostinger")`. It never reads a token from anywhere else.
+
+| File | Role |
+| --- | --- |
+| `hostinger-dns-provider.ts` | `plan` and `apply` |
+| `hostinger-client.ts` | Authenticated requests, bounded retries, error mapping |
+| `hostinger-zone.ts` | Normalization, mapping to `DnsRecord`, conflict detection, request bodies |
+| `dns-propagation.ts` | Checks against the authoritative nameservers, Google and Cloudflare |
+| `http-transport.ts`, `dns-lookup.ts` | The real `fetch` and `node:dns` adapters behind the `HttpTransport` and `DnsLookup` interfaces |
+| `validators/hostinger-schemas.ts` | Zone responses, error bodies and update bodies |
+| `validators/dns-change-schemas.ts` | DNS change payloads, re-validated before every apply |
+
+### Hostinger API
+
+All of these are under `/api/dns/v1/zones/{domain}`:
+
+| Call | Use |
+| --- | --- |
+| `GET` | Read the zone as record sets: `{ name, type, ttl, records: [{ content, is_disabled }] }` |
+| `POST .../validate` | Validate an update body before it is sent |
+| `PUT` with `overwrite: false` | Create a record set that does not exist. Nothing existing is removed |
+| `PUT` with `overwrite: true` | Replace the record set with the same name and type. Other record sets are untouched |
+| `DELETE` with `filters: [{ name, type }]` | Delete exactly one record set |
+
+The provider never calls `POST .../reset` and never sends a whole zone. Every mutation names exactly one record set.
+
+### Plan
+
+1. A desired state with no zones returns `[]` without asking for a credential.
+2. For each zone, the provider reads the record sets and normalizes them. Names are made zone-relative and lowercase, with `@` for the apex. CNAME targets lose their case and trailing dot. IPv6 addresses take their canonical form. Desired records are normalized the same way, so a converged zone plans `[]`.
+3. Conflict detection refuses the plan, with one line per problem, when a managed name has:
+   - a disabled record of the same or a CNAME-related type,
+   - a record type deploy-kit does not manage (MX, CAA, SRV, ALIAS and others) that cannot coexist with the desired record, for example an MX where a CNAME is wanted or an ALIAS where an A is wanted,
+   - NS records at that name or at a parent name, which delegate it to other nameservers.
+   deploy-kit only ever changes A, AAAA, CNAME and TXT records at the names it manages.
+4. Otherwise, `diffDnsZone` produces the changes. Records at other names are never part of the plan.
+
+### Apply
+
+`apply` performs one change and is safe to repeat:
+
+1. The change is re-validated with `dnsChangeSchema`. The zone and record names must be valid, A needs an IPv4 address, AAAA needs an IPv6 address, CNAME needs a hostname, and the TTL must be between 60 and 86400.
+2. The zone is read again, so the remote state is revalidated just before any mutation.
+3. If the record set already matches, nothing is sent. This is what makes resume after a crash safe.
+4. If the remote record set is no longer what was approved, nothing is sent and the step fails. For a create, the set must still be absent. For an update, it must hold the approved `previous` values. For a delete, it must hold exactly the approved values. A conflicting record that appeared since the plan also fails the step. The message asks for a new `deploy`.
+5. The update body goes to `validate`, and then to `PUT` or `DELETE`.
+6. The zone is read again, up to `verify.attempts` times, until the record set equals the desired set. A delete is verified once the record set is absent.
+7. For creates and updates, propagation is checked.
+
+### Propagation
+
+- **Authoritative:** the zone's NS records are resolved, and each nameserver is queried directly. Every nameserver must serve exactly the desired value within `authoritative.attempts`. Otherwise the step fails and names what each nameserver answered. This usually means the domain does not use Hostinger nameservers. `resume` checks again without mutating anything.
+- **Public resolvers:** Google (`8.8.8.8`, `8.8.4.4`) and Cloudflare (`1.1.1.1`, `1.0.0.1`) are polled within `publicResolvers.attempts`. A resolver that still returns an old answer only produces a warning, because cached answers expire with the previous TTL and waiting for them would block every deploy for up to that TTL.
+- Deletes are verified through the API only. They precede a create at the same name, and that create's propagation check covers the name.
+
+### Retries and limits
+
+The Hostinger API allows 90 requests per minute and returns `429` with `Retry-After` when that is exceeded.
+
+- **Limits:** a request is attempted at most `retry.maxAttempts` times (4). The delay is `max(Retry-After, base × 2^(attempt-1))`, capped at `retry.maxDelayMs`.
+- **What is retried:** `429` always. `500`, `502`, `503`, `504` and network errors only for idempotent calls: `GET`, `validate`, `PUT` with `overwrite: true`, and `DELETE`. A create, which is `PUT` with `overwrite: false`, is never repeated after a server error, so a value cannot be appended twice. The step fails instead, and `resume` re-reads the zone before trying again.
+- **Never retried:** `401`, `404`, `409` and `422`.
+
+| Policy (`DEFAULT_HOSTINGER_DNS_POLICY`) | Attempts | Interval |
+| --- | --- | --- |
+| `retry` | 4 | 1 s, doubling, max 30 s |
+| `verify` | 5 | 2 s |
+| `authoritative` | 10 | 6 s |
+| `publicResolvers` | 3 | 5 s |
+
+### Credentials and errors
+
+- `Secret.reveal()` is called only while building the `Authorization: Bearer` header of each request.
+- Any occurrence of the token in an error message or validation error from Hostinger is replaced with `[redacted]`.
+- Failures carry Hostinger's `correlation_id` when there is one.
+- A `401` points to `HOSTINGER_API_TOKEN` and `deploy-kit credentials set hostinger`.
+- A `404` on the zone explains that the domain must be in the account and use Hostinger DNS.
+- A `422` keeps Hostinger's field errors as `fieldErrors`.
 
 ## Engine
 
@@ -236,10 +326,12 @@ The global option `-c, --config <path>` sets the configuration file and defaults
 - Vitest runs the unit and CLI tests under `tests/`, mirroring the module layout.
 - `tests/support/in-memory-providers.ts` implements `ProviderSet` in memory, with injectable failures and existing DNS records. It exercises the real planner, executor, approval gate and run store without network access.
 - `tests/support/cli-harness.ts` runs the real Commander program against a captured `CliContext`.
+- `tests/support/fake-hostinger.ts` is an in-memory Hostinger API behind `HttpTransport`. It implements the documented `GET`, `validate`, `PUT` overwrite semantics and `DELETE` filters, with scripted failures. It throws on any other host and on any `/reset` path. Its `createFakeDnsLookup` serves the fake zone as the authoritative nameservers and public resolvers, with overrides for stale or missing answers.
+- `tests/providers/hostinger-dns-provider.test.ts` covers planning, conflicts, credentials, retries, drift, validation, verification, propagation and a full run through the real planner and executor. No test reaches a real API or a real DNS server.
 
-## Roadmap after M0
+## Roadmap
 
-1. **M1, DNS:** a Hostinger adapter using `diffDnsZone`, with record listing and upsert/delete.
+1. **M1, DNS (done):** the Hostinger DNS provider described above.
 2. **M2, Registry and CI:** GHCR repository visibility, plus GitHub Actions secrets (sealed-box encryption) and the workflow file.
 3. **M3, Dokploy:** project, application, env, secrets, domains, triggering a deploy and polling its status.
 4. **M4, Operations:** `--json` output, run history, rollback to the previous image, and locking against concurrent runs.

@@ -16,16 +16,22 @@ function diffDnsRecord(zone: string, record: DnsRecord, actual: DnsRecord[]): Ch
   )
   const fqdn = toFqdn(zone, record.name)
 
-  const deletions = conflicting.map((existing) =>
-    createChange({
+  const conflictingTypes = [...new Set(conflicting.map((existing) => existing.type))]
+  const deletions = conflictingTypes.map((type) => {
+    const records = conflicting.filter((existing) => existing.type === type)
+    return createChange({
       provider: "dns",
       action: "delete",
-      resource: `${zone}/${existing.type}/${existing.name}`,
-      summary: CHANGE_COPY.deleteRecord(existing.type, fqdn, existing.value),
+      resource: `${zone}/${type}/${record.name}`,
+      summary: CHANGE_COPY.deleteRecord(
+        type,
+        fqdn,
+        records.map((existing) => existing.value).join(", "),
+      ),
       destructive: true,
-      payload: { zone, record: existing },
-    }),
-  )
+      payload: { zone, records },
+    })
+  })
 
   if (sameType.length === 0) {
     return [

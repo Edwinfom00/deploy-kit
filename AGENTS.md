@@ -2,7 +2,7 @@
 
 deploy-kit is a TypeScript CLI that provisions and deploys applications through Dokploy, GitHub Actions, GHCR and Hostinger DNS from one declarative `deploy-kit.yaml`.
 
-Status: **M0**. The architecture, provider contracts, configuration, credential management, plan/apply engine and CLI commands are in place. No provider talks to a real API yet: `createProviders()` returns stubs that fail with a "not implemented" result. Read `docs/architecture.md` before changing the engine or adding a provider.
+Status: **M1**. The architecture, provider contracts, configuration, credential management, plan/apply engine and CLI commands are in place, and the `dns` provider talks to the Hostinger API. `ghcr`, `github` and `dokploy` are still stubs in `createProviders()` that fail with a "not implemented" result. Read `docs/architecture.md` before changing the engine or adding a provider.
 
 ## Commands
 
