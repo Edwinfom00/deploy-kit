@@ -2,6 +2,10 @@ export const PROVIDER_IDS = ["ghcr", "github", "dokploy", "dns"] as const
 
 export const CHANGE_ACTIONS = ["create", "update", "delete"] as const
 
+export const CHANGE_STAGES = ["provision", "finalize"] as const
+
+export const DEFAULT_CHANGE_STAGE = "provision"
+
 export const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "TXT"] as const
 
 export const DNS_APEX_NAME = "@"

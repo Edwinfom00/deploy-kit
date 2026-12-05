@@ -1,5 +1,5 @@
 import type { HttpTransport } from "@/modules/providers/@types"
-import { HTTP_REQUEST_TIMEOUT_MS } from "@/modules/providers/constants/hostinger"
+import { HTTP_REQUEST_TIMEOUT_MS } from "@/modules/providers/constants/http"
 
 export function createFetchTransport(timeoutMs: number = HTTP_REQUEST_TIMEOUT_MS): HttpTransport {
   return async (request) => {

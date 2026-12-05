@@ -1,5 +1,10 @@
 import { z } from "zod"
-import { CHANGE_ACTIONS, DNS_RECORD_TYPES, PROVIDER_IDS } from "@/modules/providers/constants"
+import {
+  CHANGE_ACTIONS,
+  CHANGE_STAGES,
+  DNS_RECORD_TYPES,
+  PROVIDER_IDS,
+} from "@/modules/providers/constants"
 
 export const changeSchema = z.strictObject({
   id: z.string().min(1),
@@ -8,6 +13,7 @@ export const changeSchema = z.strictObject({
   resource: z.string().min(1),
   summary: z.string().min(1),
   destructive: z.boolean(),
+  stage: z.enum(CHANGE_STAGES).optional(),
   payload: z.record(z.string(), z.json()),
 })
 

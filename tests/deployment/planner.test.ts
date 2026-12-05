@@ -58,6 +58,43 @@ describe("createPlan", () => {
     expect(plan.ok && plan.data.changes.at(-1)?.destructive).toBe(true)
   })
 
+  it("runs finalize changes after every provider's provision changes", async () => {
+    const { providers } = createInMemoryProviders()
+    const dokployPlan = providers.dokploy.plan
+    providers.dokploy = {
+      ...providers.dokploy,
+      plan: async (desired, context) => {
+        const planned = await dokployPlan(desired, context)
+        if (!planned.ok) return planned
+        return succeed([
+          createChange({
+            provider: "dokploy",
+            action: "update",
+            resource: "https/shop.acme.dev",
+            summary: "Enable HTTPS",
+            destructive: false,
+            stage: "finalize",
+            payload: {},
+          }),
+          ...planned.data,
+        ])
+      },
+    }
+    const plan = await createPlan(
+      providers,
+      productionDesiredState(),
+      providerContext(await createDirectory()),
+    )
+    expect(plan.ok && plan.data.changes.map((change) => change.id)).toEqual([
+      "ghcr:create:ghcr.io/acme/shop",
+      "github:create:acme/shop",
+      "dokploy:create:shop-production",
+      "dns:create:acme.dev/A/shop",
+      "dns:create:acme.dev/CNAME/www",
+      "dokploy:update:https/shop.acme.dev",
+    ])
+  })
+
   it("leaves non-DNS changes untouched by the DNS policy", () => {
     const change = createChange({
       provider: "dokploy",

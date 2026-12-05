@@ -11,7 +11,7 @@ One declarative file, `deploy-kit.yaml`, describes an application and its enviro
 | `dokploy` | Dokploy | Project, application, env, secrets, domains, deployments |
 | `dns` | Hostinger DNS | A, AAAA and CNAME records for each environment's domains |
 
-M0 delivered the skeleton: configuration, credentials, provider contracts, the plan/apply engine with dry run, approval and resume, and every CLI command. M1 adds the first real integration, the Hostinger DNS provider. `ghcr`, `github` and `dokploy` are still stubs that fail with "not implemented", so a full `plan` or `deploy` from the CLI stops at `ghcr` until M2.
+M0 delivered the skeleton: configuration, credentials, provider contracts, the plan/apply engine with dry run, approval and resume, and every CLI command. M1 added the Hostinger DNS provider. M2 adds the Dokploy provider. `ghcr` and `github` are still stubs that fail with "not implemented", so a full `plan` or `deploy` from the CLI stops at `ghcr` until M3.
 
 ## Flow
 
@@ -55,7 +55,8 @@ src/
     ├── config/            Schema, loading, environment selection, init and validate
     ├── credentials/       Secret, store, resolver, the credentials command
     ├── providers/         Provider contracts, change schema, DNS diff, the Hostinger
-    │                      DNS provider, HTTP transport, DNS lookup, remaining stubs
+    │                      DNS provider, the Dokploy provider, the OCI registry check,
+    │                      HTTP transport and retries, DNS lookup, remaining stubs
     └── deployment/        Desired state, planner, executor, run store, approval
                            gate, and the plan, deploy, resume and status commands
 ```
@@ -84,6 +85,7 @@ github:
 dokploy:
   url: https://dokploy.acme.dev
   project: shop
+  serverId: optional-remote-server-id
 dns:
   provider: hostinger
   ttl: 3600
@@ -96,6 +98,8 @@ environments:
         target: 203.0.113.10
     app:
       port: 3000
+      tag: latest
+      https: true
       env:
         NODE_ENV: production
       secrets:
@@ -108,8 +112,9 @@ Validation rules beyond types:
 - An apex host must target an IP address, because DNS does not allow a CNAME at the apex.
 - A host appears only once per environment.
 - A variable cannot appear both in `app.env` and in `app.secrets`. `secrets` lists names only, and values are supplied at deploy time.
+- `app.tag` is the image tag to deploy and defaults to `latest`. `app.https` defaults to `true`. `dokploy.serverId` is needed only on Dokploy Cloud or when Dokploy only deploys to remote servers.
 
-`buildDesiredState` maps a target to its DNS record type: IPv4 becomes `A`, IPv6 becomes `AAAA`, and a hostname becomes `CNAME`. Records are grouped by zone. Each environment's Dokploy application is named `<project>-<environment>`.
+`buildDesiredState` maps a target to its DNS record type: IPv4 becomes `A`, IPv6 becomes `AAAA`, and a hostname becomes `CNAME`. Records are grouped by zone. Each environment's Dokploy application is named `<project>-<environment>` and lives in a Dokploy environment with the same name as the deploy-kit environment.
 
 ## Credentials
 
@@ -124,6 +129,8 @@ Validation rules beyond types:
 - **Store location:** `$DEPLOY_KIT_HOME/credentials.json` when that variable is set. Otherwise `%APPDATA%\deploy-kit` on Windows and `$XDG_CONFIG_HOME/deploy-kit` or `~/.config/deploy-kit` elsewhere.
 - **Store file:** written atomically (temporary file, then rename), with mode `0600` in a `0700` directory. The file is validated by a strict schema on every read, and a corrupt file produces a failure rather than an exception.
 - **`Secret`:** holds the value in a private field. `toString`, `toJSON` and `util.inspect` all return `[redacted]`, and only `reveal()` returns the value.
+- **Application secrets:** each name in `app.secrets` is read from the environment variable of the same name, for example `DATABASE_URL`, through `context.appSecrets`. Values are never read from the credential store, never written to a plan or run state, and stay wrapped in `Secret`.
+- **`Secret.matches` and `Secret.hmac`** compare and digest a value without `reveal()`, so a provider can detect drift without unwrapping it.
 - **CLI:** `credentials set <key>` reads the value from a hidden TTY prompt or from piped stdin, never from argv, so the value stays out of shell history. `credentials list` shows where each credential comes from, never its value.
 
 ## Provider contract
@@ -140,6 +147,7 @@ type ProviderSet = { [K in ProviderId]: Provider<DesiredState[K]> }
 type ProviderContext = {
   environment: string
   credentials: CredentialResolver
+  appSecrets: AppSecrets
   output?: { info(message: string): void; warn(message: string): void }
   signal?: AbortSignal
 }
@@ -151,6 +159,7 @@ type Change = {
   resource: string
   summary: string
   destructive: boolean
+  stage?: "provision" | "finalize"
   payload: Record<string, JsonValue>
 }
 ```
@@ -158,6 +167,7 @@ type Change = {
 - `plan` is read-only. It compares desired state with the remote state and returns only what differs, which is what makes repeated deploys idempotent.
 - `apply` performs one change and must tolerate being retried after a crash. For example, a create whose resource already exists counts as success.
 - Payloads are plain JSON, so a plan can be saved and replayed later by `resume`.
+- `stage` defaults to `provision`. The planner runs every provider's `provision` changes in `PROVIDER_IDS` order, then every `finalize` change in the same order. Dokploy uses it to enable HTTPS only after the DNS provider has switched the records.
 - `context.output` lets a provider report progress, such as DNS propagation, while it applies. The deploy and resume commands wire it to the CLI output.
 - `diffDnsZone` is the provider-agnostic DNS reconciler that the Hostinger provider uses:
   - It creates missing records.
@@ -246,6 +256,107 @@ The Hostinger API allows 90 requests per minute and returns `429` with `Retry-Af
 - A `404` on the zone explains that the domain must be in the account and use Hostinger DNS.
 - A `422` keeps Hostinger's field errors as `fieldErrors`.
 
+
+## Dokploy provider
+
+`createDokployProvider` in `src/modules/providers/server/dokploy-provider.ts` implements `Provider<DokployDesiredState>`. It resolves its API key with `context.credentials.resolve("dokploy")` and sends it in the `x-api-key` header to `<dokploy.url>/api/<procedure>`. If a `ghcr` credential is present it is also used, as registry credentials for Dokploy and for the image check.
+
+| File | Role |
+| --- | --- |
+| `dokploy-provider.ts` | `plan` and `apply`, credential resolution |
+| `dokploy-client.ts` | Authenticated requests, retries, error mapping, redaction, response validation |
+| `dokploy-discovery.ts` | Finds the project, environment and application by name |
+| `dokploy-plan.ts` | Pure diff from discovered state to changes, revision digest |
+| `dokploy-apply.ts` | One function per change kind, verification, deployment tracking |
+| `dokploy-env.ts` | Parses and merges Dokploy's dotenv text |
+| `oci-registry.ts` | `ImageRegistry`: checks that `image:tag` exists through the OCI distribution API |
+| `http-retry.ts` | Retry loop and redaction shared with the Hostinger client |
+| `validators/dokploy-schemas.ts` | API responses |
+| `validators/dokploy-change-schemas.ts` | Change payloads, re-validated before every apply |
+
+### Dokploy API
+
+| Procedure | Use |
+| --- | --- |
+| `GET project.all` | Discovery: projects, their environments and application ids |
+| `GET application.one` | Application state, including `env`, Docker source, `domains` and `deployments` |
+| `GET deployment.all` | Deployment status, newest first |
+| `POST project.create` | Create the project. Dokploy also creates a `production` environment |
+| `POST environment.create` | Create the environment |
+| `POST application.create` | Create the application |
+| `POST application.saveDockerProvider` | Image, registry URL, username and password |
+| `POST application.saveEnvironment` | Env text. Build args, build secrets and `createEnvFile` are sent back unchanged |
+| `POST domain.create`, `POST domain.update` | Routing and HTTPS |
+| `POST application.deploy` | Queue a deployment with a deploy-kit title |
+
+deploy-kit never calls a `delete`, `remove`, `stop` or `kill` procedure.
+
+### Plan
+
+Changes come out in this order, one per resource that differs:
+
+| Change id | When |
+| --- | --- |
+| `dokploy:create:project/<project>` | The project is missing |
+| `dokploy:create:environment/<project>/<env>` | The environment is missing |
+| `dokploy:create:application/<app>` | The application is missing |
+| `dokploy:update:image/<app>` | The image, or the registry credentials, differ |
+| `dokploy:update:env/<app>` | A managed env key or secret differs |
+| `dokploy:create\|update:domain/<host>` | The host is missing or routes to another port |
+| `dokploy:update:https/<host>` | HTTPS must be turned on (`finalize`) or off (`provision`, destructive) |
+| `dokploy:create:deployment/<app>` | The application is new, its image or env changed, or its last deployment did not finish with `done` |
+
+Ownership and conflicts:
+
+- Projects, environments and applications are matched by name. Several with the same name refuse the plan.
+- An application that already has deployments from a non-Docker source, such as GitHub, is never taken over.
+- Env keys and domains that are not in `deploy-kit.yaml` are never changed or removed. Comments and other lines in the env text are kept as they are.
+- Registry credentials are only managed when a `ghcr` credential is available. Without one, existing credentials in Dokploy are kept, which fits public images.
+- A secret with no value in the environment keeps its current Dokploy value. If Dokploy has no value either, the plan is refused.
+- Payloads carry secret names, never values. A secret change is detected with `Secret.matches`.
+
+The deployment change carries a `revision`: an HMAC, keyed with the Dokploy API key, of the image, port, HTTPS setting, env, domains and HMACs of the secret values. It is the deployment title, `deploy-kit <revision>`, so a resumed step can recognise its own deployment. A plan against a converged application returns `[]`.
+
+### Apply
+
+Every apply re-validates the change, reads the remote state again, and does nothing if it already matches:
+
+1. Project, environment and application creates succeed when the resource already exists, and fail when its parent is missing.
+2. Image and env changes fail with "changed after the plan was made" if the remote values are neither the approved previous values nor the desired ones.
+3. Env changes merge managed keys into the existing env text, in place.
+4. Domains are created over HTTP with `certificateType: none`.
+5. HTTPS is enabled only once the domain's record is served by every authoritative nameserver, with the same check the DNS provider uses. Until then the step fails and `resume` retries it. Let's Encrypt is then requested through `certificateType: letsencrypt`.
+6. A deployment:
+   - fails if the application does not run the planned image yet,
+   - succeeds without deploying if the newest deployment carries the same revision and is `done`,
+   - keeps tracking it if it is still `running`,
+   - otherwise checks that the image exists in the registry, and fails without deploying if it does not,
+   - then calls `application.deploy` and polls `deployment.all` until the new deployment is `done`. `error` or `cancelled` fails the step with Dokploy's error message. A timeout fails the step, and `resume` keeps tracking the same deployment.
+7. Every mutation is verified by reading the state again, up to `verify.attempts` times.
+
+### Registry check
+
+`createOciRegistry` sends `HEAD /v2/<repository>/manifests/<tag>`. On a `401` it follows the `Bearer` challenge: it asks the realm for a pull token, with Basic credentials when a `ghcr` credential is set, then repeats the request. `200` means the image exists, and `404` means it does not. `401` and `403` point to `GHCR_TOKEN`. A realm that is not HTTPS is refused, so credentials are never sent in clear text.
+
+### Retries, limits and redaction
+
+| Policy (`DEFAULT_DOKPLOY_POLICY`) | Attempts | Interval |
+| --- | --- | --- |
+| `retry` | 4 | 1 s, doubling, max 30 s |
+| `verify` | 5 | 2 s |
+| `deployment` | 120 | 5 s |
+| `dnsReadiness.authoritative` | 10 | 6 s |
+| `dnsReadiness.publicResolvers` | 3 | 5 s |
+
+- `429` is always retried, honouring `Retry-After`. `5xx` and network errors are retried only for reads, `saveDockerProvider`, `saveEnvironment` and `domain.update`. Creates and `application.deploy` are never repeated after a server error, and `resume` re-reads the state before trying again.
+- `401` points to `DOKPLOY_API_TOKEN`. `403` and `404` keep Dokploy's message. An HTML or otherwise unexpected response suggests checking `dokploy.url`.
+- The API key, the GHCR token and every supplied secret value are replaced with `[redacted]` in error messages and in deployment errors. Secret values are revealed only while building a request body.
+
+### Known limits
+
+- A mutable tag such as `latest` is deployed again only when configuration changes or the last deployment failed. Use a new tag for each release to roll out a new image.
+- An env key or domain removed from `deploy-kit.yaml` stays in Dokploy, because deploy-kit does not record ownership.
+
 ## Engine
 
 ### Planner
@@ -257,7 +368,7 @@ The Hostinger API allows 90 requests per minute and returns `429` with `Retry-Af
 3. `dokploy`: the application exists before its domains get traffic.
 4. `dns`: records are switched last, once the target is ready.
 
-A provider that throws or fails stops the plan, with a message naming that provider. Every DNS `update` or `delete` is then forced to `destructive: true`. The plan's `fingerprint` is the SHA-256 of the changes serialized as canonical JSON.
+A provider that throws or fails stops the plan, with a message naming that provider. Every DNS `update` or `delete` is then forced to `destructive: true`. Finally the changes are ordered by stage: every `provision` change, then every `finalize` change. The plan's `fingerprint` is the SHA-256 of the changes serialized as canonical JSON.
 
 ### Executor
 
@@ -327,11 +438,13 @@ The global option `-c, --config <path>` sets the configuration file and defaults
 - `tests/support/in-memory-providers.ts` implements `ProviderSet` in memory, with injectable failures and existing DNS records. It exercises the real planner, executor, approval gate and run store without network access.
 - `tests/support/cli-harness.ts` runs the real Commander program against a captured `CliContext`.
 - `tests/support/fake-hostinger.ts` is an in-memory Hostinger API behind `HttpTransport`. It implements the documented `GET`, `validate`, `PUT` overwrite semantics and `DELETE` filters, with scripted failures. It throws on any other host and on any `/reset` path. Its `createFakeDnsLookup` serves the fake zone as the authoritative nameservers and public resolvers, with overrides for stale or missing answers.
+- `tests/support/fake-dokploy.ts` is an in-memory Dokploy behind `HttpTransport`, with the documented procedures, a queued deployment lifecycle, scripted failures, "applied, then 500" failures and a mode that ignores mutations. It throws on any other host and on any delete, remove, stop or kill procedure. `createFakeRegistry` implements the OCI Bearer challenge for public and private images.
+- `tests/providers/dokploy-provider.test.ts` covers planning, conflicts, unmanaged resources, credentials, retries, redaction, drift, partial failures, resume of deployments and creates, the image gate, the DNS gate before HTTPS, and full runs through the real planner and executor with the Hostinger provider. `tests/providers/dokploy-env.test.ts` covers env parsing and merging.
 - `tests/providers/hostinger-dns-provider.test.ts` covers planning, conflicts, credentials, retries, drift, validation, verification, propagation and a full run through the real planner and executor. No test reaches a real API or a real DNS server.
 
 ## Roadmap
 
 1. **M1, DNS (done):** the Hostinger DNS provider described above.
-2. **M2, Registry and CI:** GHCR repository visibility, plus GitHub Actions secrets (sealed-box encryption) and the workflow file.
-3. **M3, Dokploy:** project, application, env, secrets, domains, triggering a deploy and polling its status.
+2. **M2, Dokploy (done):** project, environment, application, registry, env, secrets, domains, HTTPS, deployments and their status.
+3. **M3, Registry and CI:** GHCR repository visibility, plus GitHub Actions secrets (sealed-box encryption) and the workflow file.
 4. **M4, Operations:** `--json` output, run history, rollback to the previous image, and locking against concurrent runs.

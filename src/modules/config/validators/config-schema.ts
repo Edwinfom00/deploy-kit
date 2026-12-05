@@ -7,12 +7,14 @@ const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const GHCR_IMAGE_PATTERN = /^ghcr\.io\/[a-z0-9._-]+(\/[a-z0-9._-]+)+$/
 const HOSTNAME_PATTERN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 const ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/
+const IMAGE_TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 
 export const MIN_DNS_TTL = 60
 export const MAX_DNS_TTL = 86_400
 export const DEFAULT_DNS_TTL = 3_600
 export const MIN_PORT = 1
 export const MAX_PORT = 65_535
+export const DEFAULT_IMAGE_TAG = "latest"
 
 const slugSchema = z.string().regex(SLUG_PATTERN, CONFIG_ERROR_MESSAGES.invalidSlug)
 
@@ -44,6 +46,11 @@ const appSchema = z
     port: z.number().int().min(MIN_PORT).max(MAX_PORT),
     env: z.record(envKeySchema, z.string()).default({}),
     secrets: z.array(envKeySchema).default([]),
+    tag: z
+      .string()
+      .regex(IMAGE_TAG_PATTERN, CONFIG_ERROR_MESSAGES.invalidTag)
+      .default(DEFAULT_IMAGE_TAG),
+    https: z.boolean().default(true),
   })
   .refine((app) => app.secrets.every((secret) => !(secret in app.env)), {
     message: CONFIG_ERROR_MESSAGES.secretAlsoInEnv,
@@ -78,6 +85,7 @@ export const configSchema = z.strictObject({
   dokploy: z.strictObject({
     url: z.url({ protocol: /^https?$/ }),
     project: slugSchema.optional(),
+    serverId: z.string().min(1).optional(),
   }),
   dns: z
     .strictObject({

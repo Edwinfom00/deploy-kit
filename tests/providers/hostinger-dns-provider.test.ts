@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 import type { Result } from "@/lib/result"
-import { createCredentialResolver, createCredentialStore } from "@/modules/credentials"
+import {
+  createAppSecrets,
+  createCredentialResolver,
+  createCredentialStore,
+} from "@/modules/credentials"
 import { createPlan, createRunStore, executePlan } from "@/modules/deployment"
 import {
   createHostingerDnsProvider,
@@ -62,6 +66,7 @@ async function setup(options: { token?: string } = {}) {
   const context: ProviderContext = {
     environment: "production",
     credentials: createCredentialResolver(env, createCredentialStore(directory)),
+    appSecrets: createAppSecrets({}),
     output: {
       info: (message) => messages.info.push(message),
       warn: (message) => messages.warn.push(message),

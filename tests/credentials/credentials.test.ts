@@ -2,6 +2,7 @@ import { readFile, stat } from "node:fs/promises"
 import { inspect } from "node:util"
 import { describe, expect, it } from "vitest"
 import {
+  createAppSecrets,
   createCredentialResolver,
   createCredentialStore,
   resolveCredentialsDirectory,
@@ -81,6 +82,28 @@ describe("Secret", () => {
     expect(JSON.stringify({ secret })).toBe('{"secret":"[redacted]"}')
     expect(inspect(secret)).toBe("[redacted]")
     expect(secret.reveal()).toBe("s3cr3t")
+  })
+})
+
+describe("Secret comparisons", () => {
+  it("compares and digests without revealing the value", () => {
+    const secret = new Secret("s3cr3t")
+    expect(secret.matches("s3cr3t")).toBe(true)
+    expect(secret.matches("s3cr3")).toBe(false)
+    expect(secret.matches(null)).toBe(false)
+    expect(secret.hmac("message")).toBe(new Secret("s3cr3t").hmac("message"))
+    expect(secret.hmac("message")).not.toBe(new Secret("other").hmac("message"))
+    expect(secret.hmac("message")).not.toContain("s3cr3t")
+  })
+})
+
+describe("createAppSecrets", () => {
+  it("reads application secrets from same-named environment variables", () => {
+    const secrets = createAppSecrets({ DATABASE_URL: "postgres://db", EMPTY: "" })
+    expect(secrets.get("DATABASE_URL")?.matches("postgres://db")).toBe(true)
+    expect(String(secrets.get("DATABASE_URL"))).toBe("[redacted]")
+    expect(secrets.get("EMPTY")).toBeUndefined()
+    expect(secrets.get("MISSING")).toBeUndefined()
   })
 })
 

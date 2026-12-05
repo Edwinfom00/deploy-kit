@@ -2,7 +2,7 @@
 
 deploy-kit is a TypeScript CLI that provisions and deploys applications through Dokploy, GitHub Actions, GHCR and Hostinger DNS from one declarative `deploy-kit.yaml`.
 
-Status: **M1**. The architecture, provider contracts, configuration, credential management, plan/apply engine and CLI commands are in place, and the `dns` provider talks to the Hostinger API. `ghcr`, `github` and `dokploy` are still stubs in `createProviders()` that fail with a "not implemented" result. Read `docs/architecture.md` before changing the engine or adding a provider.
+Status: **M2**. The architecture, provider contracts, configuration, credential management, plan/apply engine and CLI commands are in place. The `dns` provider talks to the Hostinger API and the `dokploy` provider talks to the Dokploy API. `ghcr` and `github` are still stubs in `createProviders()` that fail with a "not implemented" result. Read `docs/architecture.md` before changing the engine or adding a provider.
 
 ## Commands
 
@@ -98,7 +98,7 @@ Every change must keep these true:
 2. **Dry run.** `plan`, `deploy --dry-run` and `resume --dry-run` never call `apply` and never write run state.
 3. **Approval before destructive changes.** Any DNS `update` or `delete` is forced to `destructive: true` by `enforceDestructiveDnsPolicy`, whatever the provider reported. Before any step runs, the executor asks the `ApprovalGate` once for all pending destructive changes. Outside a TTY, approval requires `--approve-destructive`. If approval is declined, nothing is applied and the exit code is `3`.
 4. **Resumable.** Run state is written to `.deploy-kit/runs/<environment>.json` after every step. `deploy` continues an unfinished run whose plan has the same fingerprint. `resume` replays the recorded plan and skips completed steps.
-5. **Deterministic plans.** Changes come out in `PROVIDER_IDS` order (`ghcr`, `github`, `dokploy`, `dns`). A change's id is `<provider>:<action>:<resource>`. The plan fingerprint is a SHA-256 of the changes serialized as canonical JSON.
+5. **Deterministic plans.** Changes come out in `PROVIDER_IDS` order (`ghcr`, `github`, `dokploy`, `dns`), first every `provision` change, then every `finalize` change. A change's id is `<provider>:<action>:<resource>`. The plan fingerprint is a SHA-256 of the changes serialized as canonical JSON.
 
 ## Adding a provider integration
 
@@ -107,3 +107,4 @@ Every change must keep these true:
 3. Get tokens from `context.credentials.resolve("<key>")`.
 4. Replace that provider's stub in `createProviders()`.
 5. Test `plan` and `apply` against a fake transport. Never call real APIs in tests.
+6. A change that must wait for every other provider, such as enabling HTTPS after DNS, sets `stage: "finalize"`. The engine stays provider-agnostic.

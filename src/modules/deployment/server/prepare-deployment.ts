@@ -1,7 +1,7 @@
 import { dirname } from "node:path"
 import { fail, succeed, type Result } from "@/lib/result"
 import { loadConfig, selectEnvironment } from "@/modules/config"
-import { createCredentials } from "@/modules/credentials"
+import { createAppSecrets, createCredentials } from "@/modules/credentials"
 import type { ProviderContext, ProviderOutput, ProviderSet } from "@/modules/providers"
 import type { Plan, RunState, RunStore } from "@/modules/deployment/@types"
 import { DEPLOYMENT_ERROR_MESSAGES } from "@/modules/deployment/constants"
@@ -50,7 +50,12 @@ async function resolveTarget(
   const { resolver } = createCredentials(request.env)
   return succeed({
     environment: selected.data.name,
-    context: { environment: selected.data.name, credentials: resolver, output: request.output },
+    context: {
+      environment: selected.data.name,
+      credentials: resolver,
+      appSecrets: createAppSecrets(request.env),
+      output: request.output,
+    },
     store,
     previous: previous.data,
     desired: buildDesiredState(loaded.data.config, selected.data),

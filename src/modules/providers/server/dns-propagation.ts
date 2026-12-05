@@ -2,7 +2,8 @@ import { errorMessage, fail, succeed, type Result } from "@/lib/result"
 import type {
   DnsLookup,
   DnsRecord,
-  HostingerDnsPolicy,
+  PollSchedule,
+  PropagationPolicy,
   PropagationReport,
   ResolverAnswer,
   Sleep,
@@ -18,12 +19,10 @@ import { normalizeRecordValue } from "@/modules/providers/server/hostinger-zone"
 export type PropagationOptions = {
   lookup: DnsLookup
   sleep: Sleep
-  policy: HostingerDnsPolicy
+  policy: PropagationPolicy
 }
 
 type ResolverTarget = { name: string; servers: readonly string[] }
-
-type PollSchedule = { attempts: number; intervalMs: number }
 
 export async function checkPropagation(
   options: PropagationOptions,

@@ -3,19 +3,6 @@ export const HOSTINGER_DNS_ZONES_PATH = "/api/dns/v1/zones"
 export const HOSTINGER_VALIDATE_SUFFIX = "/validate"
 export const HOSTINGER_CREDENTIAL_KEY = "hostinger"
 export const HOSTINGER_USER_AGENT = "deploy-kit"
-export const HTTP_REQUEST_TIMEOUT_MS = 30_000
-
-export const HTTP_METHODS = ["GET", "PUT", "POST", "DELETE"] as const
-
-export const HTTP_STATUS = {
-  unauthorized: 401,
-  notFound: 404,
-  unprocessable: 422,
-  tooManyRequests: 429,
-} as const
-
-export const HOSTINGER_TRANSIENT_STATUSES = [429, 500, 502, 503, 504] as const
-
 export const HOSTINGER_DELEGATION_TYPE = "NS"
 export const HOSTINGER_ALIAS_TYPE = "ALIAS"
 

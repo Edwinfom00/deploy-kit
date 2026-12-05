@@ -27,3 +27,7 @@ export type CredentialResolver = {
   resolve(key: CredentialKey): Promise<Result<Secret>>
   status(): Promise<Result<CredentialStatus[]>>
 }
+
+export type AppSecrets = {
+  get(name: string): Secret | undefined
+}

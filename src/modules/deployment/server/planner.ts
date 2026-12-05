@@ -1,6 +1,8 @@
 import { fingerprint } from "@/lib/canonical-json"
 import { errorMessage, fail, succeed, type Result } from "@/lib/result"
 import {
+  CHANGE_STAGES,
+  DEFAULT_CHANGE_STAGE,
   DESTRUCTIVE_DNS_ACTIONS,
   PROVIDER_IDS,
   type Change,
@@ -25,7 +27,18 @@ export async function createPlan(
     }
     changes.push(...planned.data.map(enforceDestructiveDnsPolicy))
   }
-  return succeed({ environment: context.environment, fingerprint: fingerprint(changes), changes })
+  const ordered = orderByStage(changes)
+  return succeed({
+    environment: context.environment,
+    fingerprint: fingerprint(ordered),
+    changes: ordered,
+  })
+}
+
+function orderByStage(changes: Change[]): Change[] {
+  return CHANGE_STAGES.flatMap((stage) =>
+    changes.filter((change) => (change.stage ?? DEFAULT_CHANGE_STAGE) === stage),
+  )
 }
 
 async function planProvider<TProvider extends ProviderId>(

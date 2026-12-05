@@ -13,17 +13,21 @@ import {
   HOSTINGER_DNS_ZONES_PATH,
   HOSTINGER_ERROR_MESSAGES,
   HOSTINGER_OPERATION_COPY,
-  HOSTINGER_TRANSIENT_STATUSES,
   HOSTINGER_USER_AGENT,
   HOSTINGER_VALIDATE_SUFFIX,
-  HTTP_STATUS,
 } from "@/modules/providers/constants/hostinger"
+import { HTTP_STATUS } from "@/modules/providers/constants/http"
+import {
+  exchangeWithRetry,
+  isSuccessStatus,
+  isTransientStatus,
+  redactSecrets,
+  type Exchange,
+} from "@/modules/providers/server/http-retry"
 import {
   hostingerErrorSchema,
   hostingerZoneSchema,
 } from "@/modules/providers/validators/hostinger-schemas"
-
-const MILLISECONDS_PER_SECOND = 1_000
 
 export type HostingerClientOptions = {
   transport: HttpTransport
@@ -53,14 +57,9 @@ type HostingerRequest = {
   idempotent: boolean
 }
 
-type Exchange = { kind: "response"; response: HttpResponse } | { kind: "error"; reason: string }
-
 export function createHostingerClient(options: HostingerClientOptions): HostingerClient {
-  const now = options.now ?? Date.now
-
   function redact(text: string): string {
-    const token = options.token.reveal()
-    return token === "" ? text : text.split(token).join(String(options.token))
+    return redactSecrets(text, [options.token])
   }
 
   async function exchange(request: HostingerRequest): Promise<Exchange> {
@@ -102,7 +101,7 @@ export function createHostingerClient(options: HostingerClientOptions): Hostinge
     if (response.status === HTTP_STATUS.notFound && request.method === "GET") {
       return fail(withCorrelation(HOSTINGER_ERROR_MESSAGES.zoneNotFound(request.zone)))
     }
-    if (isTransient(response.status)) {
+    if (isTransientStatus(response.status)) {
       return fail(
         withCorrelation(
           HOSTINGER_ERROR_MESSAGES.unavailable(request.operation, response.status, attempts),
@@ -123,32 +122,21 @@ export function createHostingerClient(options: HostingerClientOptions): Hostinge
     )
   }
 
-  function retryDelay(attempt: number, retryAfter: string | undefined): number {
-    const { baseDelayMs, maxDelayMs } = options.retry
-    const exponential = baseDelayMs * 2 ** (attempt - 1)
-    return Math.min(Math.max(exponential, parseRetryAfter(retryAfter, now()) ?? 0), maxDelayMs)
-  }
-
   async function send(request: HostingerRequest): Promise<Result<unknown>> {
-    for (let attempt = 1; ; attempt += 1) {
-      const outcome = await exchange(request)
-      if (outcome.kind === "response" && isSuccess(outcome.response.status)) {
-        return succeed(outcome.response.body)
-      }
-      const canRetry =
-        attempt < options.retry.maxAttempts &&
-        (outcome.kind === "error"
-          ? request.idempotent
-          : isRetryable(outcome.response.status, request.idempotent))
-      if (!canRetry) {
-        return outcome.kind === "error"
-          ? fail(HOSTINGER_ERROR_MESSAGES.network(request.operation, outcome.reason, attempt))
-          : describeFailure(request, outcome.response, attempt)
-      }
-      const retryAfter =
-        outcome.kind === "response" ? outcome.response.headers["retry-after"] : undefined
-      await options.sleep(retryDelay(attempt, retryAfter))
+    const outcome = await exchangeWithRetry(() => exchange(request), {
+      retry: options.retry,
+      sleep: options.sleep,
+      idempotent: request.idempotent,
+      now: options.now,
+    })
+    if (outcome.kind === "error") {
+      return fail(
+        HOSTINGER_ERROR_MESSAGES.network(request.operation, outcome.reason, outcome.attempts),
+      )
     }
+    return isSuccessStatus(outcome.response.status)
+      ? succeed(outcome.response.body)
+      : describeFailure(request, outcome.response, outcome.attempts)
   }
 
   const zonePath = (zone: string) => `${HOSTINGER_DNS_ZONES_PATH}/${encodeURIComponent(zone)}`
@@ -208,28 +196,4 @@ export function createHostingerClient(options: HostingerClientOptions): Hostinge
   }
 
   return { getZone, validateZone, updateZone, deleteRecordSets }
-}
-
-function isSuccess(status: number): boolean {
-  return status >= 200 && status < 300
-}
-
-function isTransient(status: number): boolean {
-  return HOSTINGER_TRANSIENT_STATUSES.some((transient) => transient === status)
-}
-
-function isRetryable(status: number, idempotent: boolean): boolean {
-  return status === HTTP_STATUS.tooManyRequests || (idempotent && isTransient(status))
-}
-
-function parseRetryAfter(value: string | undefined, now: number): number | undefined {
-  if (value === undefined || value.trim() === "") {
-    return undefined
-  }
-  const seconds = Number(value)
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, seconds * MILLISECONDS_PER_SECOND)
-  }
-  const date = Date.parse(value)
-  return Number.isNaN(date) ? undefined : Math.max(0, date - now)
 }

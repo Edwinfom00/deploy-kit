@@ -11,12 +11,28 @@ describe("buildDesiredState", () => {
       actionsSecrets: ["DOKPLOY_API_TOKEN"],
     })
     expect(desired.dokploy).toMatchObject({
+      url: "https://dokploy.acme.dev",
       project: "shop",
+      environment: "production",
       application: "shop-production",
+      serverId: null,
+      image: { registry: "ghcr.io", repository: "acme/shop", tag: "latest", username: "acme" },
       port: 3000,
+      https: true,
       secretNames: ["DATABASE_URL"],
-      domains: ["shop.acme.dev", "www.acme.dev"],
     })
+    expect(desired.dokploy.domains).toEqual([
+      {
+        host: "shop.acme.dev",
+        zone: "acme.dev",
+        record: { type: "A", name: "shop", value: "203.0.113.10", ttl: 3600 },
+      },
+      {
+        host: "www.acme.dev",
+        zone: "acme.dev",
+        record: { type: "CNAME", name: "www", value: "shop.acme.dev", ttl: 3600 },
+      },
+    ])
     expect(desired.dns.zones).toEqual([
       {
         zone: "acme.dev",

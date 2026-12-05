@@ -7,6 +7,7 @@ export const RUN_STATUSES = ["running", "failed", "completed"] as const
 export const STEP_STATUSES = ["pending", "completed", "failed"] as const
 export const DEPLOY_WORKFLOW_SECRETS = [CREDENTIAL_ENV_VARS.dokploy]
 export const SHORT_FINGERPRINT_LENGTH = 12
+export const IMAGE_PATH_SEPARATOR = "/"
 
 export const CHANGE_SYMBOLS = {
   create: "+",

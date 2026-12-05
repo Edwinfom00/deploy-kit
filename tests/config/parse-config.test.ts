@@ -10,6 +10,17 @@ describe("parseConfig", () => {
     expect(parsed.data.github).toEqual({ workflow: ".github/workflows/deploy.yml", branch: "main" })
     expect(parsed.data.dns).toEqual({ provider: "hostinger", ttl: 3600 })
     expect(parsed.data.registry.provider).toBe("ghcr")
+    expect(parsed.data.environments.production?.app).toMatchObject({ tag: "latest", https: true })
+  })
+
+  it("rejects an image tag Docker would refuse", () => {
+    const parsed = parseConfig(
+      VALID_CONFIG_YAML.replace("      port: 3000", "      port: 3000\n      tag: -bad:tag"),
+      "deploy-kit.yaml",
+    )
+    expect(parsed.ok).toBe(false)
+    if (parsed.ok) return
+    expect(parsed.fieldErrors?.["environments.production.app.tag"]?.[0]).toContain("Docker tag")
   })
 
   it("reports invalid YAML without throwing", () => {

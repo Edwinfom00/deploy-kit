@@ -23,6 +23,8 @@ export const CONFIG_ERROR_MESSAGES = {
   invalidImage: 'Use a GHCR reference such as "ghcr.io/owner/app".',
   invalidHostname: "Use a fully qualified hostname such as app.example.com.",
   invalidEnvKey: "Use uppercase letters, digits and underscores, starting with a letter.",
+  invalidTag:
+    "Use a Docker tag: letters, digits, underscores, dots and dashes, at most 128 characters.",
 } as const
 
 export const INIT_COPY = {
@@ -63,6 +65,8 @@ environments:
         target: 203.0.113.10
     app:
       port: 3000
+      tag: latest
+      https: true
       env:
         NODE_ENV: production
       secrets:

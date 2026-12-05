@@ -1,5 +1,9 @@
 import { parseConfig, selectEnvironment } from "@/modules/config"
-import { createCredentialResolver, createCredentialStore } from "@/modules/credentials"
+import {
+  createAppSecrets,
+  createCredentialResolver,
+  createCredentialStore,
+} from "@/modules/credentials"
 import { buildDesiredState } from "@/modules/deployment"
 import type { ProviderContext } from "@/modules/providers"
 import { VALID_CONFIG_YAML } from "../support/fixtures"
@@ -16,5 +20,6 @@ export function providerContext(directory: string): ProviderContext {
   return {
     environment: "production",
     credentials: createCredentialResolver({}, createCredentialStore(directory)),
+    appSecrets: createAppSecrets({}),
   }
 }
