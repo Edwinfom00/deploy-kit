@@ -1,0 +1,44 @@
+{
+  "name": "deploy-kit",
+  "version": "0.1.0",
+  "description": "Declarative provisioning and deployment through Dokploy, GitHub Actions, GHCR and Hostinger DNS",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Edwinfom00/deploy-kit.git"
+  },
+  "type": "module",
+  "bin": {
+    "deploy-kit": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "format": "prettier --write src tests *.config.ts",
+    "format:check": "prettier --check src tests *.config.ts",
+    "check": "pnpm typecheck && pnpm format:check && pnpm test"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "prettier": "^3.10.2",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@11.10.0"
+}

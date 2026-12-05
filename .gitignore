@@ -1,0 +1,7 @@
+node_modules
+dist
+coverage
+.deploy-kit
+.env
+.env.*
+!.env.example
